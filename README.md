@@ -1,2 +1,5 @@
 # OC-Projects
-Contains my random projects, and a package repo for KPS
+This branch has the extras packages for KPS. See the main branch for more about this. As of now:
+* udfs
+* knet
+* some testing examples
