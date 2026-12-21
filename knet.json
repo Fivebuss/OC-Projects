@@ -1,0 +1,47 @@
+{
+  "version": "1.2.0",
+  "versions": [
+    "1.2.0"
+  ],
+  "description": "Full ipv4/tcp/udp stack in opencomputers for wired, wireless and linked modems. Along with a few utils. Configure networking in /etc and knetd settings.",
+  "size": 192512,
+  "dependencies": {
+  },
+  "contents": [
+    "etc/",
+    "etc/services/",
+    "etc/services/knet.d/",
+    "etc/services/knet.d/config.lua",
+    "etc/services/knet.d/init.lua",
+    "etc/network/",
+    "etc/network/interfaces",
+    "etc/network/knetd.cfg",
+    "usr/lib/network/const.lua",
+    "usr/lib/network/admin.lua",
+    "usr/lib/network/address.lua",
+    "usr/lib/network/config.lua",
+    "usr/lib/network/ipc.lua",
+    "usr/lib/network/wire.lua",
+    "usr/lib/network/proto/icmp.lua",
+    "usr/lib/network/proto/udp.lua",
+    "usr/lib/network/proto/ipv4.lua",
+    "usr/lib/network/proto/ethernet.lua",
+    "usr/lib/network/proto/tcp.lua",
+    "usr/lib/network/proto/arp.lua",
+    "usr/lib/network/proto/",
+    "usr/lib/network/socket/udp.lua",
+    "usr/lib/network/socket/tcp.lua",
+    "usr/lib/network/socket/",
+    "usr/lib/network/init.lua",
+    "usr/lib/network/stack.lua",
+    "usr/lib/network/",
+    "usr/bin/arp.lua",
+    "usr/bin/ifdown.lua",
+    "usr/bin/ifup.lua",
+    "usr/bin/ip.lua",
+    "usr/bin/nc.lua",
+    "usr/bin/netstat.lua",
+    "usr/bin/ping.lua"
+  ],
+  "install-msg": "You must manually configure networking! See /etc/network and 'knetd' options"
+}
