@@ -1,5 +1,9 @@
 {
   "version": "1.2.3",
+  "versions": [
+    "1.2.3",
+    "1.2.2"
+  ],
   "description": "This is an example but with a longer description",
   "size": 512,
   "dependencies": {
