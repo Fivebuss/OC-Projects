@@ -1,0 +1,11 @@
+{
+  "version": "3.2.1",
+  "description": "This is an example, numbered but with a longer description",
+  "size": 512,
+  "dependencies": {
+
+  },
+  "contents": [
+    "example-123.file"
+  ]
+}
