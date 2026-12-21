@@ -9,6 +9,7 @@
   },
   "contents": [
     "usr/bin/udfs.lua",
+    "usr/lib/udfs/",
     "usr/lib/udfs/init.lua",
     "usr/lib/udfs/udfilesystem.lua"
   ],

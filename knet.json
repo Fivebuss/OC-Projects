@@ -9,7 +9,6 @@
   },
   "contents": [
     "etc/",
-    "etc/services/",
     "etc/services/knet.d/",
     "etc/services/knet.d/config.lua",
     "etc/services/knet.d/init.lua",
