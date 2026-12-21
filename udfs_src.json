@@ -1,0 +1,28 @@
+{
+  "version": "1.0.1",
+  "versions": [
+    "1.0.1"
+  ],
+  "description": "Unmanaged Drive FileSystem. Loosely based on ext2 and fat-16. First of it's kind for 'drive' component. Slow and memory intensive as of now! See 'udfs' command\nThis is the source code for building with kmake",
+  "size": 97178,
+  "dependencies": {
+  },
+  "contents": [
+    "etc/kmake/02_udfs.kmake",
+    "usr/lib/udfs/",
+    "usr/lib/udfs/files.lua",
+    "usr/lib/udfs/init.lua",
+    "usr/lib/udfs/inode.lua",
+    "usr/lib/udfs/superblock.lua",
+    "usr/lib/udfs/directory.lua",
+    "usr/lib/udfs/native.lua",
+    "usr/lib/udfs/path.lua",
+    "usr/lib/udfs/filesystem.lua",
+    "usr/lib/udfs/blocks.lua",
+    "usr/lib/udfs/util.lua",
+    "usr/lib/udfs/allocation.lua",
+    "usr/lib/udfs/disk.lua",
+    "usr/bin/udfs.lua"
+  ],
+  "install-msg": "Building is now available with 'kmake udfs' for usr/lib/udfs"
+}

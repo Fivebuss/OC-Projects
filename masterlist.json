@@ -2,5 +2,6 @@
   "example": "This is an example",
   "second-example-123": "Example with numbers",
   "knet": "Full ipv4/tcp/udp network stack",
-  "udfs": "Filesystem for unmanaged drives"
+  "udfs": "Filesystem for unmanaged drives",
+  "udfs_src": "Source code for UDFS, unmanaged drive filesystem"
 }
