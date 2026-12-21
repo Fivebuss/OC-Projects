@@ -11,5 +11,6 @@
   },
   "contents": [
     "example.file"
-  ]
+  ],
+  "install-message": "This is an example install message"
 }
