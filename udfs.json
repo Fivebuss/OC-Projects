@@ -1,10 +1,11 @@
 {
-  "version": "1.0.1",
+  "version": "1.0.2",
   "versions": [
+    "1.0.2",
     "1.0.1"
   ],
   "description": "Unmanaged Drive FileSystem. Loosely based on ext2 and fat-16. First of it's kind for 'drive' component. Slow and memory intensive as of now! See 'udfs' command",
-  "size": 66252,
+  "size": 65433,
   "dependencies": {
   },
   "contents": [
