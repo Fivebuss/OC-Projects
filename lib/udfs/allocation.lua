@@ -4,21 +4,22 @@
 local allocation = {}
 
 -- alloc cache is a thing, huge speed. Idk memory use?
-local allocCaches = {}
+local caches = {}
 
 local function getCache(ctx)
     local addr = ctx.address
-    local cache = allocCaches[addr]
+    local cache = caches[addr]
     if not cache then
         cache = { sector = -1, data = "" }
-        allocCaches[addr] = cache
+        caches[addr] = cache
     end
     return cache
 end
 
 local function locate(ctx, id)
-    local byte = id * 2
-    return ctx.info.allocStart + math.floor(byte / 512), byte % 512 + 1
+    local byte = math.floor(id / 8)
+    return ctx.info.allocStart + math.floor(byte / 512), (byte % 512) + 1,
+        1 << (id % 8)
 end
 
 local function getSectorCache(ctx, sector)
@@ -42,8 +43,8 @@ function allocation.read(ctx, id)
         error("block out of range: " .. tostring(id), 2)
     end
 
-    local sector, offset = locate(ctx, id)
-    return ctx.u.r16(getSectorCache(ctx, sector), offset)
+    local sector, offset, mask = locate(ctx, id)
+    return (getSectorCache(ctx, sector):byte(offset) & mask) ~= 0 and 1 or 0
 end
 
 function allocation.write(ctx, id, value)
@@ -51,11 +52,20 @@ function allocation.write(ctx, id, value)
         error("block out of range: " .. tostring(id), 2)
     end
 
-    local sector, offset = locate(ctx, id)
+    local sector, offset, mask = locate(ctx, id)
     local raw = getSectorCache(ctx, sector)
-    local newData = raw:sub(1, offset - 1) .. ctx.u.u16(value) .. raw:sub(offset + 2)
-    ctx.disk.writeSector(sector, newData)
-    setSectorCache(ctx, sector, newData)
+    local byte = raw:byte(offset)
+    local updated = value ~= 0 and (byte | mask) or (byte & ~mask)
+    if updated == byte then return end
+    
+    local data = raw:sub(1, offset - 1) .. string.char(updated) ..
+        raw:sub(offset + 1)
+    ctx.disk.writeSector(sector, data)
+    setSectorCache(ctx, sector, data)
+end
+
+function allocation.mark(ctx, start, count)
+    for id = start, start + count - 1 do allocation.write(ctx, id, 1) end
 end
 
 function allocation.flushCache(ctx)
@@ -65,7 +75,7 @@ function allocation.flushCache(ctx)
 end
 
 function allocation.clearCache(address)
-    local cache = allocCaches[address]
+    local cache = caches[address]
     if cache then
         cache.sector = -1
         cache.data = ""
@@ -73,33 +83,39 @@ function allocation.clearCache(address)
 end
 
 -- 512
-function allocation.allocate(ctx)
-    local hint = ctx.info.allocHint or 0
-    local dataBlocks = ctx.info.dataBlocks
-    for id = hint, dataBlocks - 1 do
+local function scan(ctx, count, lo, hi)
+    local run, start = 0
+    for id = lo, hi do
         if allocation.read(ctx, id) == 0 then
-            allocation.write(ctx, id, ctx.END)
-            ctx.info.freeBlocks = ctx.info.freeBlocks - 1
-            ctx.info.allocHint = id + 1
-            return id
+            if run == 0 then start = id end
+            run = run + 1
+            if run >= count then return start end
+        else
+            run = 0
         end
     end
+end
 
-    for id = 0, hint - 1 do
-        if allocation.read(ctx, id) == 0 then
-            allocation.write(ctx, id, ctx.END)
-            ctx.info.freeBlocks = ctx.info.freeBlocks - 1
-            ctx.info.allocHint = id + 1
-            return id
-        end
+function allocation.allocate(ctx, count)
+    count = math.floor(count or 1)
+    local total, hint = ctx.info.dataBlocks, ctx.info.allocHint or 0
+    if count <= 0 or count > total or ctx.info.freeBlocks < count then
+        return nil, "no free data blocks"
     end
 
-    return nil, "no free data blocks"
+    local start = scan(ctx, count, hint, total - 1)
+    if not start and hint > 0 then start = scan(ctx, count, 0, hint - 1) end
+    if not start then return nil, "no free data blocks" end
+
+    allocation.mark(ctx, start, count)
+    ctx.info.freeBlocks = ctx.info.freeBlocks - count
+    ctx.info.allocHint = (start + count) % total
+    return start
 end
 
 -- Cleanup time!
 function allocation.free(ctx, id)
-    if id == ctx.NO_BLOCK or id == ctx.END or id == ctx.RESERVED then return end
+    if id < 0 or id >= ctx.info.dataBlocks then return end
     if allocation.read(ctx, id) ~= 0 then
         allocation.write(ctx, id, 0)
         ctx.info.freeBlocks = ctx.info.freeBlocks + 1
@@ -107,19 +123,8 @@ function allocation.free(ctx, id)
     end
 end
 
-function allocation.freeChain(ctx, first, count)
-    local current = first
-    for _ = 1, count do
-        if current == ctx.NO_BLOCK or current == ctx.END or
-            current >= ctx.info.dataBlocks then
-            break
-        end
-
-        local nextBlock = allocation.read(ctx, current)
-        allocation.free(ctx, current)
-        current = nextBlock
-        if current == ctx.END then break end
-    end
+function allocation.freeRun(ctx, start, count)
+    for id = start, start + count - 1 do allocation.free(ctx, id) end
 end
 
 return allocation

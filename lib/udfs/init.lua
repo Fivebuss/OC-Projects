@@ -67,14 +67,14 @@ local function rawOpen(address)
         end
 
         local disk = modules.disk.new(address, drive)
+        local platters = drive.getPlatterCount() -- Dynamic inode 
         local ctx = {
             address = address,
             drive = drive,
             disk = disk,
             u = util,
+            inodeCount = (type(platters) == "number" and platters > 1) and 1024 or 256,
             NO_BLOCK = 0xffff,
-            END = 0xffff,
-            RESERVED = 0xfffe,
         }
 
         for name, mod in pairs(modules) do

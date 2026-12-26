@@ -63,7 +63,7 @@ function path.resolve(ctx, p, cwd)
                 hops = hops + 1
                 if hops > 40 then return nil, "too many levels of symbolic links. What are you doing?" end
 
-                local target = ctx.blocks.chain(ctx, current.first, current.blocks):sub(1, current.size)
+                local target = ctx.blocks.readAll(ctx, current):sub(1, current.size)
                 local rest = {}
                 for j = i + 1, #queue do rest[#rest + 1] = queue[j] end
                 queue = {}

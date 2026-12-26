@@ -4,18 +4,18 @@
 local superblock = {}
 
 local MAGIC = "UDFS" -- it's almost magic!
-local VERSION = 1
-local INODE_COUNT = 256 -- Change if you want to use bigger disks!
+local VERSION = 2
 local INODE_SIZE = 128
-local INODE_SECTORS = 64
+local SECTOR_SIZE = 512
+local BITS_PER_SECTOR = SECTOR_SIZE * 8
 
 -- It can be 4MB or 512kb or between
-local function geometry(totalSectors)
-    local allocStart = 1 + INODE_SECTORS
+local function geometry(totalSectors, inodeCount)
+    local allocStart = 1 + math.floor(inodeCount * INODE_SIZE / SECTOR_SIZE)
     local dataStart = allocStart
-    for _ = 1, 64 do
+    for _ = 1, 8 do
         local blocks = totalSectors - dataStart
-        local nextStart = allocStart + math.ceil(blocks * 2 / 512)
+        local nextStart = allocStart + math.ceil(blocks / BITS_PER_SECTOR)
         if nextStart == dataStart then break end
         dataStart = nextStart
     end
@@ -33,12 +33,12 @@ function superblock.blob(ctx, info)
     local raw = table.concat({
         u.pad(MAGIC, 4), u.u16(info.version), u.u16(ctx.disk.sectorSize),
         u.u16(ctx.disk.sectorSize), u.u32(ctx.disk.capacity),
-        u.u16(INODE_COUNT), u.u16(info.freeInodes), u.u32(info.dataBlocks),
+        u.u16(ctx.inodeCount), u.u16(info.freeInodes), u.u32(info.dataBlocks),
         u.u32(info.freeBlocks), u.u16(0), u.u32(1), u.u32(info.allocStart),
         u.u32(info.dataStart), u.u32(info.created), u.u32(info.mounted),
     })
 
-    return u.pad(raw, 512)
+    return u.pad(raw, SECTOR_SIZE)
 end
 
 function superblock.read(ctx)
@@ -65,11 +65,11 @@ function superblock.read(ctx)
         return nil, "unsupported UDFS version: " .. tostring(info.version)
     end
 
-    if info.sectorSize ~= 512 or info.blockSize ~= 512 then
+    if info.sectorSize ~= SECTOR_SIZE or info.blockSize ~= SECTOR_SIZE then
         return nil, "unsupported UDFS geometry. This shouldn't happen!!!"
     end
 
-    if info.inodeCount ~= INODE_COUNT or info.inodeStart ~= 1 or info.root ~= 0 then
+    if info.inodeCount ~= ctx.inodeCount or info.inodeStart ~= 1 or info.root ~= 0 then
         return nil, "invalid UDFS inode table"
     end
 
@@ -77,13 +77,14 @@ function superblock.read(ctx)
         return nil, "UDFS size does not match drive capacity"
     end
 
-    local dataStart, dataBlocks, allocStart = geometry(ctx.disk.totalSectors)
+    local dataStart, dataBlocks, allocStart = geometry(ctx.disk.totalSectors,
+        ctx.inodeCount)
     if not dataStart or info.dataStart ~= dataStart or
         info.allocStart ~= allocStart or info.dataBlocks ~= dataBlocks then
         return nil, "invalid UDFS disk geometry"
     end
 
-    if info.freeBlocks > dataBlocks or info.freeInodes > INODE_COUNT then
+    if info.freeBlocks > dataBlocks or info.freeInodes > ctx.inodeCount then
         return nil, "invalid UDFS free space counters"
     end
     return info
@@ -109,7 +110,8 @@ function superblock.mount(ctx)
 end
 
 function superblock.format(ctx)
-    local dataStart, dataBlocks, allocStart = geometry(ctx.disk.totalSectors)
+    local dataStart, dataBlocks, allocStart = geometry(ctx.disk.totalSectors,
+        ctx.inodeCount)
     if not dataStart then return nil, dataBlocks end
 
     local zeros = string.rep("\0", ctx.disk.sectorSize)
@@ -121,8 +123,8 @@ function superblock.format(ctx)
     local now = ctx.u.now()
     ctx.info = {
         version = VERSION,
-        inodeCount = INODE_COUNT,
-        freeInodes = INODE_COUNT,
+        inodeCount = ctx.inodeCount,
+        freeInodes = ctx.inodeCount,
         freeBlocks = dataBlocks,
         dataBlocks = dataBlocks,
         root = 0,
@@ -138,12 +140,12 @@ function superblock.format(ctx)
     local id = ctx.inode.allocate(ctx, 1)
     if id ~= 0 then return nil, "failed to allocate root inode" end
 
-    local block = ctx.allocation.allocate(ctx)
+    local block = ctx.allocation.allocate(ctx, 1)
     if not block then return nil, "failed to allocate root block" end
-    ctx.allocation.write(ctx, block, ctx.END)
 
     local root = ctx.inode.read(ctx, 0)
     root.first, root.blocks, root.parent = block, 1, 0
+    root.extents = { { start = block, len = 1 } }
     ctx.inode.write(ctx, 0, root)
     ctx.directory.write(ctx, root, {
         { id = 0, name = "." }, { id = 0, name = ".." },
@@ -154,4 +156,5 @@ function superblock.format(ctx)
 end
 
 superblock.geometry = geometry
+superblock.VERSION = VERSION
 return superblock

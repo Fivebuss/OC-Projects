@@ -25,25 +25,25 @@ function filesystem.mkdir(ctx, p)
     local id, ierr = ctx.inode.allocate(ctx, DIR)
     if not id then return nil, ierr end
 
-    local block, berr = ctx.allocation.allocate(ctx)
-    if not block then
-        ctx.inode.free(ctx, id)
-        return nil, berr
-    end
-
-    ctx.allocation.write(ctx, block, ctx.END)
-
     local ino = ctx.inode.read(ctx, id)
-    ino.parent, ino.first, ino.blocks = parentId, block, 1
-    ctx.inode.write(ctx, id, ino)
+    ino.parent = parentId
 
     local created, cerr = ctx.directory.write(ctx, ino, {
         { id = id, name = "." }, { id = parentId, name = ".." },
     })
-    if not created then return nil, cerr end
 
+    if not created then
+        ctx.inode.free(ctx, id)
+        return nil, cerr
+    end
+
+    -- To what extent?
     local inserted, ierr2 = ctx.directory.insert(ctx, parent, id, name)
-    if not inserted then return nil, ierr2 end
+    if not inserted then
+        ctx.inode.free(ctx, id)
+        return nil, ierr2
+    end
+
     ctx.save()
     return id
 end
@@ -106,13 +106,13 @@ function filesystem.symlink(ctx, target, pathname)
 
     local needed = math.ceil(#target / 512)
     if needed > 0 then
-        local chain, cerr = ctx.blocks.resize(ctx, ino, needed)
-        if not chain then
+        local resized, cerr = ctx.blocks.resize(ctx, ino, needed)
+        if not resized then
             ctx.inode.free(ctx, id)
             return nil, cerr
         end
 
-        ctx.blocks.writeChain(ctx, ino.first, needed, target, chain)
+        ctx.blocks.writeData(ctx, ino, 0, target)
         ino.size = #target
     end
     ctx.inode.write(ctx, id, ino)
@@ -206,6 +206,7 @@ end
 function filesystem.isDirectory(ctx, p)
     local id, err = ctx.path.resolve(ctx, p)
     if not id then return nil, err end
+
     local ino = ctx.inode.read(ctx, id)
     return ino.type == DIR
 end
@@ -252,6 +253,7 @@ function filesystem.lstat(ctx, p)
 
     local parent = ctx.inode.read(ctx, parentId)
     if not parent then return nil, "invalid parent" end
+    
     local id
     if name then
         id = ctx.directory.find(ctx, parent, name)
@@ -292,7 +294,7 @@ function filesystem.lstat(ctx, p)
         links = ino.links,
     }
     if ino.type == ctx.inode.TYPE_LINK then
-        result.target = ctx.blocks.chain(ctx, ino.first, ino.blocks):sub(1, ino.size)
+        result.target = ctx.blocks.readAll(ctx, ino):sub(1, ino.size)
     end
     return result
 end
@@ -363,12 +365,15 @@ function filesystem.move(ctx, oldPath, newPath)
         end
     end
 
-    local srcParent = ctx.inode.read(ctx, srcParentId)
-    local removed, rerr = ctx.directory.remove(ctx, srcParent, srcName)
-    if not removed then return nil, rerr end
-
     local inserted, ierr = ctx.directory.insert(ctx, dstParent, id, dstName)
     if not inserted then return nil, ierr end
+
+    local srcParent = ctx.inode.read(ctx, srcParentId)
+    local removed, rerr = ctx.directory.remove(ctx, srcParent, srcName)
+    if not removed then
+        ctx.directory.remove(ctx, dstParent, dstName)
+        return nil, rerr
+    end
 
     local now = ctx.u.now()
     ino.parent, ino.ctime = dstParentId, now

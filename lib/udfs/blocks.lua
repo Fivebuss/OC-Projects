@@ -4,6 +4,7 @@
 local blocks = {}
 
 local SIZE = 512 -- I better get this right
+local MAX_EXTENTS = 20 -- Should be fine?
 
 function blocks.read(ctx, id)
     if id < 0 or id >= ctx.info.dataBlocks then
@@ -21,104 +22,6 @@ function blocks.write(ctx, id, data)
     return ctx.disk.writeSector(ctx.info.dataStart + id, ctx.u.pad(data, SIZE))
 end
 
--- Did you know that files can be big? Me neither
-function blocks.chain(ctx, first, count)
-    local out, current = {}, first
-    for _ = 1, count do
-        if current == ctx.NO_BLOCK or current == ctx.END or
-            current >= ctx.info.dataBlocks then
-            break
-        end
-
-        out[#out + 1] = blocks.read(ctx, current)
-        local nextBlock = ctx.allocation.read(ctx, current)
-        current = nextBlock
-        if current == ctx.END then break end
-    end
-
-    local data = table.concat(out)
-    for i = 1, #out do out[i] = nil end
-    return data
-end
-
-function blocks.readRange(ctx, first, offset, count, marker)
-    if count <= 0 then return "", marker end
-    offset = math.floor(math.max(0, offset))
-    if count ~= math.huge then count = math.floor(count) end
-
-    local index = math.floor(offset / SIZE)
-    local start = offset % SIZE
-    local current
-    if marker and marker.id ~= nil and marker.index == index and marker.start == start then
-        current = marker.id
-    else
-        current = first
-        for _ = 1, index do
-            if current == ctx.NO_BLOCK or current == ctx.END or
-                current >= ctx.info.dataBlocks then
-                if marker then
-                    marker.id, marker.index, marker.start = current, index, start
-                end
-                return "", marker
-            end
-            current = ctx.allocation.read(ctx, current)
-        end
-    end
-
-    marker = marker or {}
-    local out, used = {}, 0
-    while used < count do
-        if current == ctx.NO_BLOCK or current == ctx.END or
-            current >= ctx.info.dataBlocks then
-            break
-        end
-
-        local done = false
-        if start == 0 then
-            local maxRun = math.floor((count - used) / SIZE)
-            if maxRun >= 2 then
-                local run = 1
-                while run < maxRun and current + run < ctx.info.dataBlocks and
-                    ctx.allocation.read(ctx, current + run - 1) == current + run do
-                    run = run + 1
-                end
-                
-                if run >= 2 then
-                    local chunk = blocks.readContiguous(ctx, current, run)
-                    if chunk then
-                        used = used + run * SIZE
-                        out[#out + 1] = chunk
-                        chunk = nil
-                        index = index + run
-                        current = ctx.allocation.read(ctx, current + run - 1)
-                        done = true
-                    end
-                end
-            end
-        end
-
-        if not done then
-            local block = blocks.read(ctx, current)
-            if not block then break end
-            local take = math.min(SIZE - start, count - used)
-            used = used + take
-            out[#out + 1] = block:sub(start + 1, start + take)
-            block = nil
-            start = start + take
-            if start >= SIZE then
-                start = 0
-                index = index + 1
-                current = ctx.allocation.read(ctx, current)
-            end
-        end
-    end
-
-    marker.id, marker.index, marker.start = current, index, start
-    local data = table.concat(out)
-    for i = 1, #out do out[i] = nil end
-    return data, marker
-end
-
 function blocks.readContiguous(ctx, first, count)
     if first < 0 or first + count > ctx.info.dataBlocks then
         return nil, "invalid data block range"
@@ -133,92 +36,175 @@ function blocks.writeContiguous(ctx, first, data)
     return ctx.disk.writeSectors(ctx.info.dataStart + first, data)
 end
 
-function blocks.writeChain(ctx, first, count, data, chain)
-    local current = first or (chain and chain[1])
-    if not current then return true end
+function blocks.blockAt(ctx, ino, index)
+    if index < 1 or index > (ino.blocks or 0) then return nil end
+    local at = index - 1
+    for _, e in ipairs(ino.extents or {}) do
+        if at < e.len then return e.start + at end
+        at = at - e.len
+    end
+end
 
-    for i = 1, count do
-        local id = chain and chain[i] or current
-        blocks.write(ctx, id, data:sub((i - 1) * SIZE + 1, i * SIZE))
-        current = chain and chain[i + 1] or nil
-        if not current then break end
+-- Did you know that files can be big? Me neither
+function blocks.readAll(ctx, ino)
+    local out = {}
+    for _, e in ipairs(ino.extents or {}) do
+        out[#out + 1] = blocks.readContiguous(ctx, e.start, e.len)
+    end
+    return table.concat(out)
+end
+
+-- ALOT faster
+function blocks.readRange(ctx, ino, offset, count, marker)
+    if count <= 0 then return "", marker end
+    offset = math.floor(math.max(0, offset))
+    if count ~= math.huge then count = math.floor(count) end
+
+    local out, used, skip = {}, 0, offset
+    for _, e in ipairs(ino.extents or {}) do
+        local bytes = e.len * SIZE
+        if skip >= bytes then
+            skip = skip - bytes
+        else
+            local startByte = skip % SIZE
+            local firstBlock = math.floor(skip / SIZE)
+            local take = math.min(bytes - skip, count - used)
+            local span = math.floor((startByte + take - 1) / SIZE) + 1
+            local raw = blocks.readContiguous(ctx, e.start + firstBlock, span)
+            if not raw then break end
+
+            out[#out + 1] = raw:sub(startByte + 1, startByte + take)
+            used = used + take
+            skip = 0
+            if used >= count then break end
+        end
     end
 
-    return true
+    marker = marker or {}
+    marker.index = math.floor(offset / SIZE)
+    return table.concat(out), marker
+end
+
+function blocks.writeData(ctx, ino, offset, data)
+    local dstPos = math.floor(math.max(0, offset))
+    local endPos = dstPos + #data
+    if endPos <= dstPos then return end
+
+    local logical = 1
+    for _, e in ipairs(ino.extents or {}) do
+        for i = 0, e.len - 1 do
+            local base = (logical - 1) * SIZE
+            logical = logical + 1
+
+            local from = math.max(dstPos, base)
+            local to = math.min(endPos, base + SIZE)
+            if from < to then
+                local chunk = data:sub(1 + from - dstPos, to - dstPos)
+                local id = e.start + i
+                if from == base and to == base + SIZE then
+                    blocks.write(ctx, id, chunk)
+                else
+                    local old = blocks.read(ctx, id)
+                    local at = from - base
+                    blocks.write(ctx, id, old:sub(1, at) .. chunk ..
+                        old:sub(at + #chunk + 1))
+                end
+            end
+        end
+    end
 end
 
 -- This math kinda sucks but it's fine since I am doing static
 function blocks.resize(ctx, ino, needed)
-    if needed == ino.blocks then
-        -- I do some shenanigans for speed
-        local chain = {}
-        local current = ino.first
-        for _ = 1, ino.blocks do
-            if current == ctx.NO_BLOCK or current == ctx.END then break end
-            chain[#chain + 1] = current
-            local nextBlock = ctx.allocation.read(ctx, current)
-            current = nextBlock
-            if current == ctx.END then break end
-        end
-        return chain
-    end
-    local chain = {}
-    -- What do I need?
-    if needed < ino.blocks then
-        local current, previous = ino.first, nil
-        for i = 1, ino.blocks do
-            if current == ctx.NO_BLOCK or current == ctx.END then break end
+    needed = math.floor(needed)
+    if needed < 0 then return nil, "invalid block count" end
+    local total = ino.blocks or 0
+    if needed == total then return true end
 
-            local nextBlock = ctx.allocation.read(ctx, current)
-            chain[#chain + 1] = current
-            if i <= needed then
-                previous = current
+    if needed < total then
+        local keep, out = needed, {}
+        for _, e in ipairs(ino.extents or {}) do
+            if keep <= 0 then
+                ctx.allocation.freeRun(ctx, e.start, e.len)
+            elseif keep >= e.len then
+                out[#out + 1] = e
+                keep = keep - e.len
             else
-                ctx.allocation.free(ctx, current)
+                ctx.allocation.freeRun(ctx, e.start + keep, e.len - keep)
+                out[#out + 1] = { start = e.start, len = keep }
+                keep = 0
             end
-
-            if i == needed and previous then
-                ctx.allocation.write(ctx, previous, ctx.END)
-            end
-            current = nextBlock
-            if current == ctx.END then break end
         end
-        if needed == 0 then ino.first = ctx.NO_BLOCK end
+        ino.extents = out
     else
+        -- What do I need?
+        local add = needed - total
+        if ctx.info.freeBlocks < add or #ino.extents >= MAX_EXTENTS then
+            return nil, "no free data blocks"
+        end
+
+        local saved = {}
+        for i, e in ipairs(ino.extents) do
+            saved[i] = { start = e.start, len = e.len }
+        end
+
+        -- I do some shenanigans for speed
+        local last = ino.extents[#ino.extents]
+        local origLastLen = last and last.len or 0
+        local extended = 0
+        if last then
+            while extended < add and last.start + last.len + extended < ctx.info.dataBlocks and
+                ctx.allocation.read(ctx, last.start + last.len + extended) == 0 do
+                extended = extended + 1
+            end
+
+            if extended > 0 then
+                ctx.allocation.mark(ctx, last.start + last.len, extended)
+                ctx.info.freeBlocks = ctx.info.freeBlocks - extended
+                last.len = last.len + extended
+                add = add - extended
+            end
+        end
+
         -- quick alloc
-        local current = ino.first
-        if ino.blocks > 0 then
-            for _ = 2, ino.blocks do
-                local nextBlock = ctx.allocation.read(ctx, current)
-                if nextBlock == ctx.END or nextBlock >= ctx.info.dataBlocks then
-                    break
-                end
-                chain[#chain + 1] = current
-                current = nextBlock
+        local added = {}
+        while add > 0 and #ino.extents + #added < MAX_EXTENTS do
+            local chunk = add
+            local start
+            while chunk > 0 do
+                start = ctx.allocation.allocate(ctx, chunk)
+                if start then break end
+                chunk = chunk > 4 and math.floor(chunk / 2) or chunk - 1
             end
-        end
-        if ino.blocks > 0 then
-            chain[#chain + 1] = current
+
+            if not start then break end
+            added[#added + 1] = { start = start, len = chunk }
+            add = add - chunk
         end
 
-        local chained = ino.blocks > 0
-        for _ = ino.blocks + 1, needed do
-            local id, err = ctx.allocation.allocate(ctx)
-            if not id then return nil, err end
-
-            ctx.allocation.write(ctx, id, ctx.END)
-            chain[#chain + 1] = id
-            if not chained then
-                ino.first, chained = id, true
-            else
-                ctx.allocation.write(ctx, current, id)
+        if add > 0 then
+            for _, e in ipairs(added) do
+                ctx.allocation.freeRun(ctx, e.start, e.len)
             end
-            current = id
+            
+            if extended > 0 then
+                ctx.allocation.freeRun(ctx, last.start + origLastLen, extended)
+                last.len = origLastLen
+            end
+            ino.extents = saved
+            ino.blocks = total
+            ino.first = saved[1] and saved[1].start or ctx.NO_BLOCK
+            return nil, "no free data blocks"
         end
+
+        for _, e in ipairs(added) do ino.extents[#ino.extents + 1] = e end
     end
+
     ino.blocks = needed
-    return chain
+    ino.first = ino.extents[1] and ino.extents[1].start or ctx.NO_BLOCK
+    return true
 end
 
 blocks.SIZE = SIZE
+blocks.MAX_EXTENTS = MAX_EXTENTS
 return blocks

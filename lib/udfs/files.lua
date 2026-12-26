@@ -37,7 +37,11 @@ function files.create(ctx, p)
     ctx.inode.write(ctx, id, ino)
 
     local ok, why = ctx.directory.insert(ctx, parent, id, name)
-    if not ok then return nil, why end
+    if not ok then
+        ctx.inode.free(ctx, id)
+        return nil, why
+    end
+    
     ctx.save()
     return id
 end
@@ -69,7 +73,7 @@ function files.readRange(ctx, p, offset, count, marker)
     end
     if count <= 0 then return "", marker end
 
-    return ctx.blocks.readRange(ctx, ino.first, offset, count, marker)
+    return ctx.blocks.readRange(ctx, ino, offset, count, marker)
 end
 
 -- readonly added finally
@@ -84,21 +88,10 @@ function files.write(ctx, p, data)
     if not ok then return nil, why end
 
     local needed = math.ceil(#data / 512)
-    local chain, resizeErr = ctx.blocks.resize(ctx, ino, needed)
-    if not chain then return nil, resizeErr end
+    local resized, resizeErr = ctx.blocks.resize(ctx, ino, needed)
+    if not resized then return nil, resizeErr end
 
-    local contiguous = #chain > 0
-    for i = 1, #chain - 1 do
-        if chain[i + 1] ~= chain[i] + 1 then
-            contiguous = false
-            break
-        end
-    end
-    if contiguous then
-        ctx.blocks.writeContiguous(ctx, chain[1], data)
-    else
-        ctx.blocks.writeChain(ctx, ino.first, needed, data, chain)
-    end
+    ctx.blocks.writeData(ctx, ino, 0, data)
 
     local now = ctx.u.now()
     ino.size, ino.modified, ino.ctime = #data, now, now
@@ -121,35 +114,11 @@ function files.append(ctx, p, data)
     local oldSize = ino.size
     local newSize = oldSize + #data
     local needed = math.ceil(newSize / 512)
-    local chain, resizeErr = ctx.blocks.resize(ctx, ino, needed)
-    if not chain then return nil, resizeErr end
-
-    local writePos = oldSize
-    local dataOffset = 1
-    local blockIdx = math.floor(oldSize / 512) + 1
+    local resized, resizeErr = ctx.blocks.resize(ctx, ino, needed)
+    if not resized then return nil, resizeErr end
 
     -- Real slow
-    while dataOffset <= #data do
-        local blockId = chain[blockIdx]
-        if not blockId then break end
-
-        local blockOffset = writePos % 512
-        local toWrite = math.min(512 - blockOffset, #data - dataOffset + 1)
-        local chunk = data:sub(dataOffset, dataOffset + toWrite - 1)
-
-        if blockOffset == 0 and toWrite == 512 then
-            ctx.blocks.write(ctx, blockId, chunk)
-        else
-            local existing = ctx.blocks.read(ctx, blockId)
-            local prefix = existing:sub(1, blockOffset)
-            local suffix = existing:sub(blockOffset + toWrite + 1)
-            ctx.blocks.write(ctx, blockId, prefix .. chunk .. suffix)
-        end
-
-        writePos = writePos + toWrite
-        dataOffset = dataOffset + toWrite
-        blockIdx = blockIdx + 1
-    end
+    ctx.blocks.writeData(ctx, ino, oldSize, data)
 
     local now = ctx.u.now()
     ino.size, ino.modified, ino.ctime = newSize, now, now

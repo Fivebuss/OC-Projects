@@ -119,10 +119,12 @@ local function open(fs, path, mode)
                 dirty = false
                 return true
             end
+            
             if not ensureContent() then return nil, "read failed" end
             flattenTail()
             local data
             data = content or ""
+
             local ok, cerr = fs.writeFile(path, data)
             data = nil
             if ok == nil then return nil, cerr end
@@ -323,6 +325,7 @@ function native.new(fs, address, reopen)
         end)
     end
 
+    -- I know should probably not recursively delete but normal does this
     function proxy.remove(path)
         return withFS(function(f)
             local path = norm(path)
@@ -417,7 +420,7 @@ function native.new(fs, address, reopen)
 
             local ino = f.ctx.inode.read(f.ctx, id)
             if ino and ino.type == f.ctx.inode.TYPE_LINK then
-                local target = f.ctx.blocks.chain(f.ctx, ino.first, ino.blocks):sub(1, ino.size)
+                local target = f.ctx.blocks.readAll(f.ctx, ino):sub(1, ino.size)
                 return true, target
             end
 

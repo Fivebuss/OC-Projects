@@ -8,7 +8,9 @@ local inode = {}
 
 local STATE_FREE, STATE_USED, STATE_DELETED = 0, 1, 2
 local TYPE_FILE, TYPE_DIR, TYPE_LINK = 0, 1, 2
+local MAX_EXTENTS = 20
 -- 0xffff means no block because I want block 0
+local NO_BLOCK = 0xffff
 
 local inodeCaches = {}
 
@@ -45,14 +47,24 @@ end
 -- This is disgusting
 function inode.blob(ino)
     local u = ino._u
-    return u.pad(table.concat({
+    local list = ino.extents or {}
+    local count = math.min(#list, MAX_EXTENTS)
+    local parts = {
         u.u8(ino.state), u.u8(ino.type), u.u32(ino.flags or 0),
-        u.u32(ino.size or 0), u.u16(ino.blocks or 0), u.u16(ino.first),
+        u.u32(ino.size or 0), u.u16(ino.blocks or 0), u.u16(ino.first or NO_BLOCK),
         u.u16(ino.parent or 0), ino.uuid or string.rep("\0", 8),
         u.u32(ino.created or 0), u.u32(ino.accessed or 0),
         u.u32(ino.modified or 0), u.u32(ino.ctime or 0),
         u.u32(ino.deleted or u.NO_DELETE), u.u16(ino.links or 1),
-    }), 128)
+        u.u8(count), u.u8(0),
+    }
+
+    for i = 1, MAX_EXTENTS do
+        local e = list[i]
+        parts[#parts + 1] = u.u16(e and e.start or NO_BLOCK)
+        parts[#parts + 1] = u.u16(e and e.len or 0)
+    end
+    return u.pad(table.concat(parts), 128)
 end
 
 function inode.read(ctx, id)
@@ -83,14 +95,25 @@ function inode.read(ctx, id)
         ctime = u.r32(raw, 37),
         deleted = u.r32(raw, 41),
         links = u.r16(raw, 45),
+        extents = {},
     }
     if ino.links == 0 then ino.links = 1 end
+
+    local count = math.min(u.r8(raw, 47), MAX_EXTENTS)
+    for i = 1, count do
+        local o = 48 + (i - 1) * 4
+        local start, len = u.r16(raw, o + 1), u.r16(raw, o + 3)
+        if len > 0 and start < ctx.info.dataBlocks and
+            start + len <= ctx.info.dataBlocks then
+            ino.extents[#ino.extents + 1] = { start = start, len = len }
+        end
+    end
     return ino
 end
 
 -- Please dont overwrite bad idea
 function inode.write(ctx, id, ino)
-    if type(id) ~= "number" or id < 0 or id >= 256 or id % 1 ~= 0 then
+    if type(id) ~= "number" or id < 0 or id >= ctx.info.inodeCount or id % 1 ~= 0 then
         return nil, "invalid inode id"
     end
 
@@ -118,37 +141,31 @@ function inode.clearCache(address)
     end
 end
 
+local function initInode(ctx, ino, id, kind)
+    local now = ctx.u.now()
+    ino.state, ino.type, ino.flags = STATE_USED, kind or TYPE_FILE, 0
+    ino.size, ino.blocks, ino.first, ino.parent = 0, 0, NO_BLOCK, 0
+    ino.extents = {}
+    ino.uuid, ino.created, ino.accessed = ctx.u.uuid(), now, now
+    ino.modified, ino.ctime, ino.deleted = now, now, ctx.u.NO_DELETE
+    ino.links = 1
+    inode.write(ctx, id, ino)
+    ctx.info.freeInodes = ctx.info.freeInodes - 1
+    ctx.info.inodeHint = id + 1
+    return id
+end
+
 function inode.allocate(ctx, kind)
     local hint = ctx.info.inodeHint or 0
-    for id = hint, 255 do
+    local max = ctx.info.inodeCount - 1
+    for id = hint, max do
         local ino = inode.read(ctx, id)
-        if ino and ino.state == STATE_FREE then
-            local now = ctx.u.now()
-            ino.state, ino.type, ino.flags = STATE_USED, kind or TYPE_FILE, 0
-            ino.size, ino.blocks, ino.first, ino.parent = 0, 0, ctx.NO_BLOCK, 0
-            ino.uuid, ino.created, ino.accessed = ctx.u.uuid(), now, now
-            ino.modified, ino.ctime, ino.deleted = now, now, ctx.u.NO_DELETE
-            ino.links = 1
-            inode.write(ctx, id, ino)
-            ctx.info.freeInodes = ctx.info.freeInodes - 1
-            ctx.info.inodeHint = id + 1
-            return id
-        end
+        if ino and ino.state == STATE_FREE then return initInode(ctx, ino, id, kind) end
     end
+    
     for id = 0, hint - 1 do
         local ino = inode.read(ctx, id)
-        if ino and ino.state == STATE_FREE then
-            local now = ctx.u.now()
-            ino.state, ino.type, ino.flags = STATE_USED, kind or TYPE_FILE, 0
-            ino.size, ino.blocks, ino.first, ino.parent = 0, 0, ctx.NO_BLOCK, 0
-            ino.uuid, ino.created, ino.accessed = ctx.u.uuid(), now, now
-            ino.modified, ino.ctime, ino.deleted = now, now, ctx.u.NO_DELETE
-            ino.links = 1
-            inode.write(ctx, id, ino)
-            ctx.info.freeInodes = ctx.info.freeInodes - 1
-            ctx.info.inodeHint = id + 1
-            return id
-        end
+        if ino and ino.state == STATE_FREE then return initInode(ctx, ino, id, kind) end
     end
     return nil, "no free inodes"
 end
@@ -158,10 +175,13 @@ function inode.free(ctx, id)
     local ino = inode.read(ctx, id)
     if not ino or ino.state ~= STATE_USED then return nil, "inode not allocated" end
 
-    ctx.allocation.freeChain(ctx, ino.first, ino.blocks)
+    for _, e in ipairs(ino.extents or {}) do
+        ctx.allocation.freeRun(ctx, e.start, e.len)
+    end
     local now = ctx.u.now()
     ino.state, ino.type, ino.flags = STATE_FREE, TYPE_FILE, 0
-    ino.size, ino.blocks, ino.first, ino.parent = 0, 0, ctx.NO_BLOCK, 0
+    ino.size, ino.blocks, ino.first, ino.parent = 0, 0, NO_BLOCK, 0
+    ino.extents = {}
     ino.uuid = string.rep("\0", 8)
     ino.created, ino.accessed, ino.modified, ino.ctime = 0, 0, 0, 0
     ino.deleted = now
@@ -173,4 +193,5 @@ end
 
 inode.TYPE_FILE, inode.TYPE_DIR, inode.TYPE_LINK = TYPE_FILE, TYPE_DIR, TYPE_LINK
 inode.STATE_FREE, inode.STATE_USED = STATE_FREE, STATE_USED
+inode.MAX_EXTENTS, inode.NO_BLOCK = MAX_EXTENTS, NO_BLOCK
 return inode
